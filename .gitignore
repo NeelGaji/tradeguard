@@ -4,3 +4,7 @@ __pycache__/
 *-report.json
 .env
 .venv/
+*.sqlite3
+*.sqlite3-journal
+*.sqlite3-wal
+*.sqlite3-shm
