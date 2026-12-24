@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+*.class
+*-report.json
+.env
+.venv/
