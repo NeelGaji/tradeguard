@@ -6,7 +6,7 @@ from urllib.request import Request, urlopen
 
 
 def evidence(report):
-    return {
+    facts = {
         "events": report["events"],
         "decision": report["decision"],
         "gates": report["gates"],
@@ -18,6 +18,10 @@ def evidence(report):
         "invariant_reasons": dict(Counter(f["reason"] for f in report["invariant_failures"])),
         "sample_differences": report["differences"][:5],
     }
+    if "performance" in report:
+        perf = report["performance"]
+        facts["measured_performance"] = {key: perf[key] for key in ("baseline", "candidate", "max_relative_spread", "scope")}
+    return facts
 
 
 def review_notes(report, model=None):
