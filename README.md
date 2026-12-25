@@ -122,3 +122,82 @@ production binaries. Latency is modeled, not measured. The dashboard binds to
 loopback and has no authentication or production deployment integration. The
 hash detects accidental evidence changes; it is not a cryptographic signature
 or tamper-proof audit ledger. Reviewer names are self-entered in this local demo.
+
+## Market replay (v0.3)
+
+The market-driven workload is separate from the original lifecycle stress
+workload. Quote snapshots drive a simple FIFO simulation of limit orders
+with per-side displayed liquidity limits, partial fills, cancellations,
+retransmissions and stale post-cancel notifications. The generator does not
+look at future quotes when placing or filling an order. Both engine builds
+receive exactly the same lifecycle events in the same sequence.
+
+Run a reproducible synthetic scenario:
+
+```sh
+python3 market_replay.py --profile normal --candidate clean --orders 1000
+python3 market_replay.py --profile volatile --candidate drop-ack --orders 1000
+python3 market_replay.py --profile illiquid --candidate late-fill --orders 1000
+```
+
+Candidates also support duplicate-fill and slow from earlier milestones.
+The dashboard provides a workload selector for the three synthetic market
+profiles. The old lifecycle stress mode remains available. A fault mode that
+is not actually exercised is inconclusive and cannot pass the release gate.
+
+### Replay authorized historical quotes
+
+Place a local CSV export in the ignored `data/` directory. The file must
+contain chronological, timezone-aware timestamps, symbol, top-of-book bid/ask
+prices in USD and displayed bid/ask sizes in shares. Prices support four
+decimal places. For example, this is an **illustrative synthetic** row:
+
+```csv
+timestamp,symbol,bid,ask,bid_size,ask_size
+2025-01-02T14:30:00.000Z,DEMO,100.0100,100.0200,200,150
+```
+
+Use a sufficiently long file with data you are authorized to use. The import
+validates missing columns, crossed quotes, negative sizes and chronology.
+No historical vendor data is bundled.
+
+```sh
+python3 market_replay.py --csv data/quotes.csv --orders 100 --candidate clean --db tradeguard.sqlite3
+python3 dashboard.py
+```
+
+The run appears in dashboard history. All evidence is local unless you
+explicitly configure the optional model endpoint. The report includes quote
+and workload hashes, source provenance, market context on differences, and
+event counts. It does not retain the original quote file.
+
+### Isolated engine builds
+
+Market runs compile baseline and candidate into separate temporary class
+directories and launch separate JVMs. Reports record source and compiled-class
+hashes. The default demonstration still uses the same source with controlled
+fault modes; to compare genuinely different versions, supply a compatible
+trusted local candidate source:
+
+```sh
+python3 market_replay.py --candidate-source /path/to/ExecutionEngine.java --candidate clean
+```
+
+The baseline is the repository's engine source. The alternative must honor
+the existing TSV protocol. The source is snapshotted before compilation.
+Only use trusted local Java source, since compilation and execution run code
+on your machine.
+
+Tests exercise all five candidate modes across three market profiles,
+quote-depth and limit constraints, chronology, CSV validation, independent
+candidate source detection, and real dashboard HTTP/SQLite integration.
+
+### Scope of market simulation
+
+Quote snapshots are not actual exchange executions: displayed depth may
+replenish between quotes, and the simplified FIFO model does not recreate
+venue queue position, hidden liquidity, fees, trading halts, or routing.
+Stale post-cancel notifications are deliberately injected invalid lifecycle
+messages, not simulated venue fills. The engine validates order quantities
+and states rather than price or P&L. All bundled scenarios are synthetic,
+and modeled latency is still not a measured JVM benchmark.
