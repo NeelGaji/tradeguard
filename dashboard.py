@@ -30,14 +30,14 @@ def esc(value):
 
 
 def page(body):
-    return f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>TradeGuard</title><style>{CSS}</style></head><body><main><header><h1><a href="/" style="color:inherit;text-decoration:none">TradeGuard</a></h1><p>Execution release review / replay simulation</p></header>{body}<p><small>Local simulation only. Approval records a review, not a deployment. Latency is modeled.</small></p></main></body></html>'
+    return f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>TradeGuard</title><style>{CSS}</style></head><body><main><header><h1><a href="/" style="color:inherit;text-decoration:none">TradeGuard</a></h1><p>Execution release review / replay simulation</p></header>{body}<p><small>Local simulation only. Approval records a review, not a deployment. Measured JVM timing is optional; modeled latency is separate.</small></p></main></body></html>'
 
 
 def home(store):
     rows = "".join(f'<tr><td><a href="/release/{r["id"]}">{r["id"][:12]}</a></td><td>{esc(r["created"])}</td><td>{esc(r["state"])}</td></tr>' for r in store.list())
     options = "".join(f'<option>{m}</option>' for m in MARKET_MODES)
     scenarios = '<option value="interleaved">Lifecycle stress</option>' + "".join(f'<option value="{p}">{p.title()} market (simulated)</option>' for p in PROFILES)
-    return page(f'<section><h2>Run regression replay</h2><form method="post" action="/run"><div class="grid"><div><label for="mode">Candidate</label><select id="mode" name="mode">{options}</select></div><div><label for="profile">Workload</label><select id="profile" name="profile">{scenarios}</select></div><div><label for="orders">Orders</label><input id="orders" name="orders" type="number" min="1" max="1000" value="100" required></div><div><label for="seed">Seed</label><input id="seed" name="seed" type="number" value="42" required></div></div><button>Run replay</button></form></section><section><h2>Release history</h2><table><thead><tr><th>Run</th><th>Created (UTC)</th><th>Status</th></tr></thead><tbody>{rows or "<tr><td colspan=3>No runs yet</td></tr>"}</tbody></table></section>')
+    return page(f'<section><h2>Run regression replay</h2><form method="post" action="/run"><div class="grid"><div><label for="mode">Candidate</label><select id="mode" name="mode">{options}</select></div><div><label for="profile">Workload</label><select id="profile" name="profile">{scenarios}</select></div><div><label for="orders">Orders</label><input id="orders" name="orders" type="number" min="1" max="1000" value="100" required></div><div><label for="seed">Seed</label><input id="seed" name="seed" type="number" value="42" required></div></div><label><input type="checkbox" name="benchmark" value="yes" style="width:auto"> Measure JVM performance (market workloads only)</label><button>Run replay</button></form></section><section><h2>Release history</h2><table><thead><tr><th>Run</th><th>Created (UTC)</th><th>Status</th></tr></thead><tbody>{rows or "<tr><td colspan=3>No runs yet</td></tr>"}</tbody></table></section>')
 
 
 def detail(record):
@@ -58,6 +58,10 @@ def detail(record):
     market = ""
     if "market" in report:
         market = f'<section><h2>Market replay</h2><p>{esc(report["identity"]["quote_source"])} / {esc(report["identity"]["profile"])}</p><pre>{esc(json.dumps(report["market"], indent=2))}</pre></section>'
+    if "performance" in report:
+        perf = report["performance"]
+        rows = "".join(f'<tr><td>{esc(key)}</td><td>{perf["baseline"][key]:,.1f}</td><td>{perf["candidate"][key]:,.1f}</td></tr>' for key in ("p50_ns","p95_ns","p99_ns","events_per_second","heap_delta_bytes","gc_count","gc_millis"))
+        market += f'<section><h2>Measured JVM performance</h2><p>{esc(perf["scope"])}. Median across {perf["forks"]} independent JVM forks.</p><table><tr><th>Metric</th><th>Baseline</th><th>Candidate</th></tr>{rows}</table><p>{esc(perf["heap_note"])}</p></section>'
     advisory = notes.get("advisory", notes.get("model_error", "No model configured. Deterministic evidence is available."))
     return page(f'<p><a href="/">All runs</a> / {esc(report["candidate"])}</p><section><div class="status {"fail" if state in ("BLOCKED","REJECTED") else "pass" if state=="APPROVED" else ""}">{esc(state)}</div><p>Run {record["id"][:12]} · seed {report["identity"]["seed"]}</p><div class="grid">{cards}</div></section><section><h2>Deterministic gates</h2><table>{gates}</table></section><section><h2>Review notes</h2><p>{esc(notes["summary"])}</p><p><small>{esc(notes["source"])}</small></p><p>{esc(advisory)}</p></section>{form}{market}<section><h2>Replay evidence</h2><p>Report SHA-256: <code>{record["report_hash"]}</code></p><p><a href="/api/releases/{record["id"]}">Full JSON evidence</a></p><pre>{esc(json.dumps(report["identity"], indent=2))}</pre><h3>First five differences</h3><pre>{esc(json.dumps(report["differences"][:5], indent=2))}</pre></section>')
 
@@ -112,12 +116,15 @@ def make_server(store, port=8080, model=None):
                 if self.path == "/run":
                     mode, orders, seed = field("mode"), int(field("orders")), int(field("seed"))
                     profile = data.get("profile", ["interleaved"])[0]
+                    benchmark = data.get("benchmark", ["no"])[0] == "yes"
                     if profile == "interleaved":
+                        if benchmark:
+                            raise ValueError("Select a market workload for measured benchmarking")
                         if mode in ("drop-ack", "late-fill"):
                             raise ValueError("Select a market workload for this fault mode")
                         report, notes = evaluate(mode, orders, seed, model)
                     else:
-                        report = evaluate_market(mode, orders, seed, profile)
+                        report = evaluate_market(mode, orders, seed, profile, benchmark=benchmark)
                         notes = review_notes(report, model)
                     self.redirect(store.save(report, notes))
                 elif self.path.startswith("/review/"):
