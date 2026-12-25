@@ -33,11 +33,15 @@ def page(body):
     return f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>TradeGuard</title><style>{CSS}</style></head><body><main><header><h1><a href="/" style="color:inherit;text-decoration:none">TradeGuard</a></h1><p>Execution release review / replay simulation</p></header>{body}<p><small>Local simulation only. Approval records a review, not a deployment. Measured JVM timing is optional; modeled latency is separate.</small></p></main></body></html>'
 
 
-def home(store):
+def home(store, historical_archive=None):
     rows = "".join(f'<tr><td><a href="/release/{r["id"]}">{r["id"][:12]}</a></td><td>{esc(r["created"])}</td><td>{esc(r["state"])}</td></tr>' for r in store.list())
     options = "".join(f'<option>{m}</option>' for m in MARKET_MODES)
     scenarios = '<option value="interleaved">Lifecycle stress</option>' + "".join(f'<option value="{p}">{p.title()} market (simulated)</option>' for p in PROFILES)
-    return page(f'<section><h2>Run regression replay</h2><form method="post" action="/run"><div class="grid"><div><label for="mode">Candidate</label><select id="mode" name="mode">{options}</select></div><div><label for="profile">Workload</label><select id="profile" name="profile">{scenarios}</select></div><div><label for="orders">Orders</label><input id="orders" name="orders" type="number" min="1" max="1000" value="100" required></div><div><label for="seed">Seed</label><input id="seed" name="seed" type="number" value="42" required></div></div><label><input type="checkbox" name="benchmark" value="yes" style="width:auto"> Measure JVM performance (market workloads only)</label><button>Run replay</button></form></section><section><h2>Release history</h2><table><thead><tr><th>Run</th><th>Created (UTC)</th><th>Status</th></tr></thead><tbody>{rows or "<tr><td colspan=3>No runs yet</td></tr>"}</tbody></table></section>')
+    historical_fields = ""
+    if historical_archive is not None:
+        scenarios += '<option value="historical-lobster">Historical LOBSTER Level 1</option>'
+        historical_fields = '<div><label for="offset">Historical start row (zero-based)</label><input id="offset" name="offset" type="number" min="0" max="1999999" value="0"></div><div><label for="count">Historical quote count</label><input id="count" name="count" type="number" min="1" max="100000" value="1000"></div>'
+    return page(f'<section><h2>Run regression replay</h2><form method="post" action="/run"><div class="grid"><div><label for="mode">Candidate</label><select id="mode" name="mode">{options}</select></div><div><label for="profile">Workload</label><select id="profile" name="profile">{scenarios}</select></div><div><label for="orders">Orders</label><input id="orders" name="orders" type="number" min="1" max="1000" value="100" required></div><div><label for="seed">Seed</label><input id="seed" name="seed" type="number" value="42" required></div>{historical_fields}</div><label><input type="checkbox" name="benchmark" value="yes" style="width:auto"> Measure JVM performance (market workloads only)</label><button>Run replay</button></form></section><section><h2>Release history</h2><table><thead><tr><th>Run</th><th>Created (UTC)</th><th>Status</th></tr></thead><tbody>{rows or "<tr><td colspan=3>No runs yet</td></tr>"}</tbody></table></section>')
 
 
 def detail(record):
@@ -66,7 +70,7 @@ def detail(record):
     return page(f'<p><a href="/">All runs</a> / {esc(report["candidate"])}</p><section><div class="status {"fail" if state in ("BLOCKED","REJECTED") else "pass" if state=="APPROVED" else ""}">{esc(state)}</div><p>Run {record["id"][:12]} · seed {report["identity"]["seed"]}</p><div class="grid">{cards}</div></section><section><h2>Deterministic gates</h2><table>{gates}</table></section><section><h2>Review notes</h2><p>{esc(notes["summary"])}</p><p><small>{esc(notes["source"])}</small></p><p>{esc(advisory)}</p></section>{form}{market}<section><h2>Replay evidence</h2><p>Report SHA-256: <code>{record["report_hash"]}</code></p><p><a href="/api/releases/{record["id"]}">Full JSON evidence</a></p><pre>{esc(json.dumps(report["identity"], indent=2))}</pre><h3>First five differences</h3><pre>{esc(json.dumps(report["differences"][:5], indent=2))}</pre></section>')
 
 
-def make_server(store, port=8080, model=None):
+def make_server(store, port=8080, model=None, *, historical_archive=None):
     class Handler(BaseHTTPRequestHandler):
         def respond(self, body, status=200, content_type="text/html; charset=utf-8"):
             data = body.encode()
@@ -88,7 +92,7 @@ def make_server(store, port=8080, model=None):
             path = urlparse(self.path).path
             try:
                 if path == "/":
-                    self.respond(home(store))
+                    self.respond(home(store, historical_archive))
                 elif path.startswith("/release/"):
                     self.respond(detail(store.get(path.split("/")[-1])))
                 elif path.startswith("/api/releases/"):
@@ -123,6 +127,13 @@ def make_server(store, port=8080, model=None):
                         if mode in ("drop-ack", "late-fill"):
                             raise ValueError("Select a market workload for this fault mode")
                         report, notes = evaluate(mode, orders, seed, model)
+                    elif profile == "historical-lobster":
+                        if historical_archive is None:
+                            raise ValueError("Historical archive is not configured")
+                        report = evaluate_market(mode, orders, seed, benchmark=benchmark, lobster_zip=historical_archive,
+                                                 historical_offset=int(data.get("offset", ["0"])[0]),
+                                                 historical_count=int(data.get("count", ["1000"])[0]))
+                        notes = review_notes(report, model)
                     else:
                         report = evaluate_market(mode, orders, seed, profile, benchmark=benchmark)
                         notes = review_notes(report, model)
@@ -145,8 +156,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--db", default="tradeguard.sqlite3")
+    parser.add_argument("--lobster-zip", help="Trusted local LOBSTER Level 1 archive")
     args = parser.parse_args()
-    server = make_server(ReleaseStore(args.db), args.port, configured_model())
+    server = make_server(ReleaseStore(args.db), args.port, configured_model(), historical_archive=args.lobster_zip)
     print(f"TradeGuard: http://127.0.0.1:{args.port}", flush=True)
     try:
         server.serve_forever()

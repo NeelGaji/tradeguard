@@ -237,3 +237,43 @@ Results depend on CPU, JVM, JIT, OS scheduling, workload and host contention.
 Repeat on a dedicated machine for meaningful comparisons. CI asserts
 correct measurement plumbing and detection of a deliberately large slowdown;
 it does not require noisy clean timings to pass performance gates.
+
+## Historical market replay (LOBSTER Level 1)
+
+Synthetic quote profiles remain useful for controlled fault injection. To exercise
+the same Java release gates against actual historical quote movements, download the
+[AAPL Level 1 sample](https://php.lobsterdata.com/info/DataSamples.php) from LOBSTER,
+based on NASDAQ Historical TotalView-ITCH, or use an authorized local Level 1 archive.
+No API key is needed for the public sample. See the
+[provider's data format](https://php.lobsterdata.com/info/DataStructure.php).
+
+```bash
+python3 historical_data.py --download-sample data/aapl-2012-06-21.zip
+python3 market_replay.py --lobster-zip data/aapl-2012-06-21.zip --historical-offset 0 --historical-count 1000 --orders 100 --seed 42 --candidate clean
+python3 market_replay.py --lobster-zip data/aapl-2012-06-21.zip --historical-offset 30000 --historical-count 1000 --orders 100 --seed 42 --candidate slow --benchmark
+python3 dashboard.py --lobster-zip data/aapl-2012-06-21.zip
+```
+
+The importer reads the paired headerless message and order-book CSVs directly
+from the ZIP, checks matching session filenames, row alignment, nanosecond
+chronology, bounds and book validity, and converts Eastern timestamps to UTC
+using the session date. A selected window overlapping a trading halt, one-sided
+or crossed book is rejected. The exact archive SHA-256, row range, quote digest
+and generated workload digest are recorded in release evidence. The archive
+is loaded only from a trusted local path; the dashboard accepts row offsets/counts,
+not arbitrary server-side file paths.
+
+Orders are simulated at deterministic row intervals across the selected window.
+At unchanged prices, repeated snapshots do not replenish capacity already consumed
+by simulated orders; observed size increases or new prices can replenish it.
+This conservative heuristic is **not** an exchange queue reconstruction or a
+strategy/P&L backtest: latency, order arrival, fills and broker lifecycle events
+are simulated against real quote snapshots. The same events feed both isolated
+Java engines. AI review receives aggregate historical replay counts rather than
+vendor quote context. Human approval remains mandatory.
+
+Data licensing: download the provider sample or use data you are authorized to
+process. Do not commit or redistribute the archive or raw quote reports; the
+`data/` folder and generated report files are ignored. The automated tests
+generate small synthetic ZIP fixtures and run without internet. Historical
+sample validation is reproducible locally using the commands above.
