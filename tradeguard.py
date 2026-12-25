@@ -66,9 +66,9 @@ def workload(order_count: int = 100) -> list[Event]:
     return events
 
 
-def replay(events: list[Event], mode: str) -> list[Snapshot]:
+def replay(events: list[Event], mode: str, command: list[str] | None = None) -> list[Snapshot]:
     payload = "".join(f"{e.id}\t{e.order_id}\t{e.kind}\t{e.quantity}\n" for e in events)
-    proc = subprocess.run(["java", str(ENGINE), mode], input=payload,
+    proc = subprocess.run((command or ["java", str(ENGINE)]) + [mode], input=payload,
                           text=True, capture_output=True, timeout=90)
     if proc.returncode:
         raise RuntimeError(f"Java engine failed ({proc.returncode}): {proc.stderr.strip()}")
