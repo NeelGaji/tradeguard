@@ -35,6 +35,7 @@ public class ExecutionEngine {
         if (order == null) return "INVALID";
         switch (event.kind()) {
             case "ACK" -> {
+                if (mode.equals("drop-ack")) return "DROPPED";
                 if (order.status != Status.PENDING_NEW) return "INVALID";
                 order.status = Status.NEW;
             }
@@ -44,7 +45,8 @@ public class ExecutionEngine {
             }
             case "FILL" -> {
                 if (order.status != Status.NEW && order.status != Status.PARTIALLY_FILLED
-                        && order.status != Status.PENDING_CANCEL) return "INVALID";
+                        && order.status != Status.PENDING_CANCEL
+                        && !(mode.equals("late-fill") && order.status == Status.CANCELED)) return "INVALID";
                 if (event.quantity() <= 0 || event.quantity() > order.quantity - order.filled) return "INVALID";
                 order.filled += event.quantity();
                 if (order.filled == order.quantity) order.status = Status.FILLED;
@@ -87,7 +89,8 @@ public class ExecutionEngine {
 
     public static void main(String[] args) throws Exception {
         String mode = args.length == 0 ? "clean" : args[0];
-        if (!mode.equals("clean") && !mode.equals("duplicate-fill") && !mode.equals("slow"))
+        if (!mode.equals("clean") && !mode.equals("duplicate-fill") && !mode.equals("slow")
+                && !mode.equals("drop-ack") && !mode.equals("late-fill"))
             throw new IllegalArgumentException("Unknown candidate mode: " + mode);
         new ExecutionEngine(mode).replay(new BufferedReader(new InputStreamReader(System.in)));
     }
