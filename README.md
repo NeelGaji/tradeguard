@@ -201,3 +201,39 @@ Stale post-cancel notifications are deliberately injected invalid lifecycle
 messages, not simulated venue fills. The engine validates order quantities
 and states rather than price or P&L. All bundled scenarios are synthetic,
 and modeled latency is still not a measured JVM benchmark.
+
+## Measured JVM performance (v0.4)
+
+```sh
+python3 market_replay.py --profile normal --orders 1000 --candidate clean --benchmark
+python3 market_replay.py --profile normal --orders 1000 --candidate slow --benchmark --db tradeguard.sqlite3
+```
+
+Select a market workload and enable **Measure JVM performance** in the
+dashboard to run the same benchmark and persist the results. The optional
+benchmark uses the already compiled baseline and candidate artifacts from
+the functional replay; the Java harness is compiled into each isolated
+directory. Three independent JVM forks per version use fixed 128 MB heap
+settings, 12 warm-up replays and 20 measured replays per fork. Each replay
+starts with a fresh order state machine. Fork order alternates baseline
+first and candidate first. A checksum consumes results and verifies
+the two measurement paths. Latency sampling (p50/p95/p99) and throughput
+measurement run in distinct phases, using System.nanoTime; parsing, process
+startup, IPC, and output formatting are outside measured operations.
+Garbage collection count/time and heap-used delta are diagnostic only.
+The heap delta is not an allocation rate or peak memory measurement.
+
+The gate compares medians across forks: p95 is permitted a 30% increase plus
+250 ns absolute allowance; throughput may decrease by at most 30%.
+A relative fork spread above 50% in either p95 or throughput marks the
+benchmark unstable and blocks approval until a repeat run. These are
+demonstration defaults, not calibrated production service targets.
+The slow candidate additionally spins for 10 microseconds per event in
+the engine as a deliberately measured regression fixture, not a real
+workload or exchange performance claim.
+
+This dependency-free harness is not JMH or an exchange latency benchmark.
+Results depend on CPU, JVM, JIT, OS scheduling, workload and host contention.
+Repeat on a dedicated machine for meaningful comparisons. CI asserts
+correct measurement plumbing and detection of a deliberately large slowdown;
+it does not require noisy clean timings to pass performance gates.

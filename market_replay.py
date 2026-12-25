@@ -202,7 +202,7 @@ def compile_engine(source, directory):
     return {"source_sha256": hashlib.sha256(data).hexdigest(), "classes_sha256": digest(classes)}
 
 
-def evaluate_market(mode, orders, seed, profile="normal", *, csv_path=None, candidate_source=None):
+def evaluate_market(mode, orders, seed, profile="normal", *, csv_path=None, candidate_source=None, benchmark=False):
     if mode not in MARKET_MODES:
         raise ValueError("Unknown market candidate")
     if not 1 <= orders <= 1000:
@@ -215,7 +215,14 @@ def evaluate_market(mode, orders, seed, profile="normal", *, csv_path=None, cand
         candidate = compile_engine(candidate_source or ENGINE, candidate_dir)
         baseline_snapshots = replay(events, "clean", ["java", "-cp", str(baseline_dir), "ExecutionEngine"])
         candidate_snapshots = replay(events, mode, ["java", "-cp", str(candidate_dir), "ExecutionEngine"])
+        measured = None
+        if benchmark:
+            from performance import benchmark_pair
+            measured = benchmark_pair(baseline_dir, candidate_dir, events, mode)
     report = compare(baseline_snapshots, candidate_snapshots, mode)
+    if measured:
+        report["gates"].update(measured[0])
+        report["performance"] = measured[1]
     # A fault mode that is not exercised is inconclusive, never a passing release.
     if mode != "clean":
         report["gates"]["fault_coverage"] = (report["difference_count"] > 0 or
@@ -255,10 +262,11 @@ if __name__ == "__main__":
     parser.add_argument("--csv", type=Path, help="Authorized local quote CSV")
     parser.add_argument("--candidate-source", type=Path, help="Alternative ExecutionEngine.java from a trusted local revision")
     parser.add_argument("--db", type=Path, help="Save report into the dashboard's SQLite database")
+    parser.add_argument("--benchmark", action="store_true", help="Measure JVM performance across separate forks")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     report = evaluate_market(args.candidate, args.orders, args.seed, args.profile,
-                             csv_path=args.csv, candidate_source=args.candidate_source)
+                             csv_path=args.csv, candidate_source=args.candidate_source, benchmark=args.benchmark)
     if args.output:
         args.output.write_text(json.dumps(report, indent=2) + "\n")
     if args.db:

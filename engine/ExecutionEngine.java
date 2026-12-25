@@ -20,6 +20,11 @@ public class ExecutionEngine {
     ExecutionEngine(String mode) { this.mode = mode; }
 
     String apply(Event event) {
+        // Deliberate measured regression fixture, not a real optimization.
+        if (mode.equals("slow")) {
+            long start = System.nanoTime();
+            while (System.nanoTime() - start < 10_000L) Thread.onSpinWait();
+        }
         Order order = orders.get(event.orderId());
         Event previous = seen.putIfAbsent(event.id(), event);
         if (previous != null) {
