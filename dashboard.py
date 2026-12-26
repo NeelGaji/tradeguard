@@ -67,7 +67,17 @@ def detail(record):
         rows = "".join(f'<tr><td>{esc(key)}</td><td>{perf["baseline"][key]:,.1f}</td><td>{perf["candidate"][key]:,.1f}</td></tr>' for key in ("p50_ns","p95_ns","p99_ns","events_per_second","heap_delta_bytes","gc_count","gc_millis"))
         market += f'<section><h2>Measured JVM performance</h2><p>{esc(perf["scope"])}. Median across {perf["forks"]} independent JVM forks.</p><table><tr><th>Metric</th><th>Baseline</th><th>Candidate</th></tr>{rows}</table><p>{esc(perf["heap_note"])}</p></section>'
     advisory = notes.get("advisory", notes.get("model_error", "No model configured. Deterministic evidence is available."))
-    return page(f'<p><a href="/">All runs</a> / {esc(report["candidate"])}</p><section><div class="status {"fail" if state in ("BLOCKED","REJECTED") else "pass" if state=="APPROVED" else ""}">{esc(state)}</div><p>Run {record["id"][:12]} · seed {report["identity"]["seed"]}</p><div class="grid">{cards}</div></section><section><h2>Deterministic gates</h2><table>{gates}</table></section><section><h2>Review notes</h2><p>{esc(notes["summary"])}</p><p><small>{esc(notes["source"])}</small></p><p>{esc(advisory)}</p></section>{form}{market}<section><h2>Replay evidence</h2><p>Report SHA-256: <code>{record["report_hash"]}</code></p><p><a href="/api/releases/{record["id"]}">Full JSON evidence</a></p><pre>{esc(json.dumps(report["identity"], indent=2))}</pre><h3>First five differences</h3><pre>{esc(json.dumps(report["differences"][:5], indent=2))}</pre></section>')
+    structured = ""
+    if "structured_analysis" in notes:
+        analysis = notes["structured_analysis"]
+        findings = "".join(
+            f'<tr><td>{esc(f["gate"].replace("_", " "))}</td><td>{esc(f["hypothesis"])}</td>'
+            f'<td><pre>{esc(json.dumps(f["evidence"], indent=2))}</pre></td><td>{esc(f["next_test"])}</td></tr>'
+            for f in analysis["findings"])
+        tests = "".join(f'<li>{esc(test)}</li>' for test in analysis["review_tests"])
+        metadata = notes["model_metadata"]
+        structured = f'<section><h2>Validated AI advisory</h2><p>{esc(metadata["provider"])} / {esc(metadata["model"])} · {esc(metadata["latency_ms"])} ms</p><p>Hypotheses in suggested priority order; metrics come directly from deterministic evidence.</p><table><tr><th>Failed gate</th><th>Hypothesis</th><th>Observed metrics</th><th>Next test</th></tr>{findings or "<tr><td colspan=4>No failed gates</td></tr>"}</table><h3>Additional review tests</h3><ul>{tests}</ul></section>' 
+    return page(f'<p><a href="/">All runs</a> / {esc(report["candidate"])}</p><section><div class="status {"fail" if state in ("BLOCKED","REJECTED") else "pass" if state=="APPROVED" else ""}">{esc(state)}</div><p>Run {record["id"][:12]} · seed {report["identity"]["seed"]}</p><div class="grid">{cards}</div></section><section><h2>Deterministic gates</h2><table>{gates}</table></section><section><h2>Review notes</h2><p>{esc(notes["summary"])}</p><p><small>{esc(notes["source"])}</small></p><p>{esc(advisory)}</p></section>{structured}{form}{market}<section><h2>Replay evidence</h2><p>Report SHA-256: <code>{record["report_hash"]}</code></p><p><a href="/api/releases/{record["id"]}">Full JSON evidence</a></p><pre>{esc(json.dumps(report["identity"], indent=2))}</pre><h3>First five differences</h3><pre>{esc(json.dumps(report["differences"][:5], indent=2))}</pre></section>')
 
 
 def make_server(store, port=8080, model=None, *, historical_archive=None):
