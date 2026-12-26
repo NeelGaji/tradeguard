@@ -18,6 +18,18 @@ def evidence(report):
         "invariant_reasons": dict(Counter(f["reason"] for f in report["invariant_failures"])),
         "sample_differences": report["differences"][:5],
     }
+    if report.get("identity", {}).get("profile") == "historical-lobster":
+        # Don't send vendor quote timestamps, symbols or prices to advisory models.
+        facts["sample_differences"] = [
+            {key: value for key, value in diff.items() if key != "market_context"}
+            for diff in facts["sample_differences"]
+        ]
+        facts["historical_replay"] = {
+            "quotes": report["market"]["quotes"],
+            "orders": report["identity"]["orders"],
+            "simulated_fill_events": report["market"]["simulated_fill_events"],
+            "scope": "Historical quote-driven simulation; not actual exchange fills",
+        }
     if "performance" in report:
         perf = report["performance"]
         facts["measured_performance"] = {key: perf[key] for key in ("baseline", "candidate", "max_relative_spread", "scope")}

@@ -108,7 +108,7 @@ class SimOrder:
     pending_cancel: bool = False
 
 
-def market_events(quotes, orders, seed):
+def market_events(quotes, orders, seed, *, historical=False):
     """FIFO quote-capacity model, not a venue matching engine or trading strategy."""
     if not 1 <= orders <= 1000 or len(quotes) < orders:
         raise ValueError("Require 1–1000 orders and at least one quote per order")
@@ -116,6 +116,7 @@ def market_events(quotes, orders, seed):
     events, context, active = [], [], []
     next_id = 0
     placed = 0
+    previous_depth = {}
 
     def emit(order, kind, quantity, quote, *, duplicate=False, price=None):
         nonlocal next_id
@@ -135,8 +136,10 @@ def market_events(quotes, orders, seed):
         # A stale post-cancel notification must not change the order.
         emit(order, "FILL", 1, quote)
 
-    for quote in quotes:
-        if placed < orders:
+    for index, quote in enumerate(quotes):
+        # Historical arrivals span the selected window, rather than clustering
+        # at its start. Scheduling uses row indices, never future prices.
+        if placed < orders and (not historical or index >= placed * len(quotes) // orders):
             buy = bool(rng.randrange(2))
             aggressive = placed % 3 != 0
             limit = (quote.ask if aggressive else quote.bid) if buy else (quote.bid if aggressive else quote.ask)
@@ -147,6 +150,15 @@ def market_events(quotes, orders, seed):
             emit(order, "ACK", 0, quote)
             active.append(order)
         bid_depth, ask_depth = quote.bid_size, quote.ask_size
+        if historical and quote.symbol in previous_depth:
+            old_bid, old_ask, old_bid_size, old_ask_size, remaining_bid, remaining_ask = previous_depth[quote.symbol]
+            # At an unchanged price, identical snapshots are not fresh liquidity.
+            # Only observed size increases restore consumed capacity; a decrease
+            # reduces it. A price change starts a new displayed level.
+            if quote.bid == old_bid:
+                bid_depth = min(quote.bid_size, max(0, remaining_bid + quote.bid_size - old_bid_size))
+            if quote.ask == old_ask:
+                ask_depth = min(quote.ask_size, max(0, remaining_ask + quote.ask_size - old_ask_size))
         for order in active[:]:
             if order.symbol != quote.symbol:
                 continue
@@ -174,6 +186,8 @@ def market_events(quotes, orders, seed):
             elif order.age >= 4:
                 emit(order, "CANCEL_REQUEST", 0, quote)
                 order.pending_cancel = True
+        if historical:
+            previous_depth[quote.symbol] = (quote.bid, quote.ask, quote.bid_size, quote.ask_size, bid_depth, ask_depth)
     # Close unfilled orders at end of feed, using each symbol's last quote timestamp.
     # Use the final feed timestamp for chronological ordering even for inactive symbols.
     final = quotes[-1]
@@ -202,13 +216,21 @@ def compile_engine(source, directory):
     return {"source_sha256": hashlib.sha256(data).hexdigest(), "classes_sha256": digest(classes)}
 
 
-def evaluate_market(mode, orders, seed, profile="normal", *, csv_path=None, candidate_source=None, benchmark=False):
+def evaluate_market(mode, orders, seed, profile="normal", *, csv_path=None, candidate_source=None, benchmark=False,
+                    lobster_zip=None, historical_offset=0, historical_count=1000):
     if mode not in MARKET_MODES:
         raise ValueError("Unknown market candidate")
     if not 1 <= orders <= 1000:
         raise ValueError("orders must be between 1 and 1000")
-    quotes = read_quotes(csv_path) if csv_path else synthetic_quotes(profile, orders + 8, seed)
-    events, context = market_events(quotes, orders, seed)
+    if csv_path and lobster_zip:
+        raise ValueError("Choose either a canonical CSV or a LOBSTER archive")
+    provenance = None
+    if lobster_zip:
+        from historical_data import read_lobster
+        quotes, provenance = read_lobster(lobster_zip, offset=historical_offset, count=historical_count)
+    else:
+        quotes = read_quotes(csv_path) if csv_path else synthetic_quotes(profile, orders + 8, seed)
+    events, context = market_events(quotes, orders, seed, historical=provenance is not None)
     with tempfile.TemporaryDirectory(prefix="tradeguard-build-") as root:
         baseline_dir, candidate_dir = Path(root) / "baseline", Path(root) / "candidate"
         baseline = compile_engine(ENGINE, baseline_dir)
@@ -230,11 +252,11 @@ def evaluate_market(mode, orders, seed, profile="normal", *, csv_path=None, cand
     if not all(report["gates"].values()):
         report["decision"] = "BLOCKED"
     report["identity"] = {
-        "workload_version": 2, "workload": "market", "seed": seed, "orders": orders,
+        "workload_version": 3 if provenance else 2, "workload": "market", "seed": seed, "orders": orders,
         "baseline_mode": "clean", "candidate_mode": mode,
         "baseline_build": baseline, "candidate_build": candidate,
-        "quote_source": "user-supplied CSV" if csv_path else "synthetic",
-        "profile": "historical-csv" if csv_path else profile,
+        "quote_source": "LOBSTER historical quote archive" if provenance else "user-supplied CSV" if csv_path else "synthetic",
+        "profile": "historical-lobster" if provenance else "historical-csv" if csv_path else profile,
         "quote_sha256": digest([asdict(q) for q in quotes]),
         "workload_sha256": digest({"events": [asdict(e) for e in events], "context": context}),
     }
@@ -245,6 +267,12 @@ def evaluate_market(mode, orders, seed, profile="normal", *, csv_path=None, cand
         "retransmissions": sum(c["retransmission"] for c in context),
         "baseline_outcomes": dict(Counter(s.outcome for s in baseline_snapshots)),
     }
+    if provenance:
+        report["identity"]["historical_data"] = provenance
+        report["market"]["liquidity_model"] = "Conservative displayed capacity; replenishment only on observed size increases or price changes"
+        report["market"]["simulated_fill_events"] = sum(
+            e.kind == "FILL" and c["fill_price_ticks"] is not None and not c["retransmission"]
+            for e, c in zip(events, context))
     for diff in report["differences"]:
         diff["market_context"] = context[diff["index"]]
     return report
@@ -259,14 +287,19 @@ if __name__ == "__main__":
     parser.add_argument("--profile", choices=PROFILES, default="normal")
     parser.add_argument("--orders", type=int, default=100)
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--csv", type=Path, help="Authorized local quote CSV")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--csv", type=Path, help="Authorized local quote CSV")
+    source.add_argument("--lobster-zip", type=Path, help="Local LOBSTER Level 1 historical quote archive")
+    parser.add_argument("--historical-offset", type=int, default=0, help="Zero-based starting row")
+    parser.add_argument("--historical-count", type=int, default=1000, help="Number of contiguous historical rows")
     parser.add_argument("--candidate-source", type=Path, help="Alternative ExecutionEngine.java from a trusted local revision")
     parser.add_argument("--db", type=Path, help="Save report into the dashboard's SQLite database")
     parser.add_argument("--benchmark", action="store_true", help="Measure JVM performance across separate forks")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     report = evaluate_market(args.candidate, args.orders, args.seed, args.profile,
-                             csv_path=args.csv, candidate_source=args.candidate_source, benchmark=args.benchmark)
+                             csv_path=args.csv, candidate_source=args.candidate_source, benchmark=args.benchmark,
+                             lobster_zip=args.lobster_zip, historical_offset=args.historical_offset, historical_count=args.historical_count)
     if args.output:
         args.output.write_text(json.dumps(report, indent=2) + "\n")
     if args.db:
