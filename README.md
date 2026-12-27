@@ -132,7 +132,32 @@ python3 dashboard.py
 ```
 
 That legacy free-text adapter is advisory and does not produce validated plans.
-A validated local-model adapter is a separate follow-up milestone.
+
+### Validated local AI review (Ollama)
+
+Install Ollama from https://ollama.com/download, start the local server,
+and disable cloud features in Ollama settings (or start it with
+`OLLAMA_NO_CLOUD=1 ollama serve` instead of the app server). Download:
+
+```sh
+ollama pull qwen3:4b-instruct
+export TRADEGUARD_PROVIDER=ollama
+export TRADEGUARD_MODEL=qwen3:4b-instruct
+python3 local_smoke.py
+python3 dashboard.py
+```
+
+The local adapter uses the same aggregate evidence allowlist, JSON Schema and
+validator as the cloud adapter. Requests go to the fixed loopback endpoint
+`127.0.0.1:11434/api/chat`, without a key, proxy, tools or redirects.
+Context is capped at 4096 tokens, generation at 1024 tokens and idle retention
+at one minute. Model names are configurable for locally installed models;
+do not select cloud models or aliases to them. No automatic cloud fallback is
+performed. As with cloud review, invalid output leaves the deterministic gate
+intact. Use `ollama ps` immediately after a run to inspect resident model size,
+and `ollama stop qwen3:4b-instruct` to unload it. Actual memory and latency
+vary by model and hardware. The local smoke test must pass on a real model
+before claiming live local validation; automated tests use mock responses.
 
 ### Verification
 

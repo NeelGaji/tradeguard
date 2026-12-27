@@ -6,7 +6,8 @@ import os
 from collections import Counter
 from urllib.request import Request, urlopen
 
-from llm_review import DEFAULT_MODEL, ModelResult, OpenAIReviewer, validate_plan
+from llm_review import (DEFAULT_MODEL, DEFAULT_LOCAL_MODEL, ModelResult,
+                        OllamaReviewer, OpenAIReviewer, validate_plan)
 
 
 def evidence(report):
@@ -74,6 +75,8 @@ def configured_model():
     if provider == "openai":
         return OpenAIReviewer(os.environ.get("OPENAI_API_KEY", ""),
                               os.environ.get("TRADEGUARD_MODEL", DEFAULT_MODEL))
+    if provider == "ollama":
+        return OllamaReviewer(os.environ.get("TRADEGUARD_MODEL", DEFAULT_LOCAL_MODEL))
     if provider and provider != "legacy":
         raise ValueError("Unknown TRADEGUARD_PROVIDER")
     url = os.environ.get("TRADEGUARD_MODEL_URL")

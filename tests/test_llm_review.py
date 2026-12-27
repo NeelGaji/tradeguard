@@ -13,7 +13,7 @@ from urllib.request import urlopen
 
 from analysis_report import configured_model, review_notes
 from dashboard import make_server
-from llm_review import ModelResult, OpenAIReviewer, model_input, validate_plan
+from llm_review import ModelResult, OpenAIReviewer, REVIEW_TESTS, SYSTEM, model_input, validate_plan
 from releases import ReleaseStore, evaluate
 
 
@@ -45,6 +45,11 @@ class CloudReview(unittest.TestCase):
         self.assertTrue(payload["text"]["format"]["strict"])
         self.assertEqual(payload["text"]["format"]["type"], "json_schema")
         self.assertLessEqual(payload["max_output_tokens"], 2000)
+        schema = payload["text"]["format"]["schema"]["properties"]["review_test_ids"]
+        self.assertEqual(schema["items"]["enum"], list(REVIEW_TESTS))
+        self.assertEqual(schema["minItems"], 1)
+        self.assertEqual(schema["maxItems"], 3)
+        self.assertIn("even when gates fail", SYSTEM)
         ctx = json.loads(payload["input"][1]["content"])
         self.assertNotIn("sample_differences", ctx)
         self.assertNotIn("market_context", json.dumps(ctx))
@@ -76,6 +81,9 @@ class CloudReview(unittest.TestCase):
             lambda p: p["findings"].pop(),
             lambda p: p["findings"].__setitem__(1, copy.deepcopy(p["findings"][0])),
             lambda p: p.update(review_test_ids=["APPROVE"]),
+            lambda p: p.update(review_test_ids=[]),
+            lambda p: p.update(review_test_ids=["repeat_seed", "repeat_seed"]),
+            lambda p: p.update(review_test_ids=[REVIEW_TESTS["repeat_seed"]]),
         ):
             plan = copy.deepcopy(original)
             mutate(plan)
