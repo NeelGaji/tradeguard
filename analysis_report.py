@@ -1,8 +1,12 @@
 """Evidence-grounded review notes. A model is advisory, never a release gate."""
 import json
+import copy
+from dataclasses import asdict
 import os
 from collections import Counter
 from urllib.request import Request, urlopen
+
+from llm_review import DEFAULT_MODEL, ModelResult, OpenAIReviewer, validate_plan
 
 
 def evidence(report):
@@ -46,10 +50,18 @@ def review_notes(report, model=None):
     result = {"source": "deterministic", "summary": summary, "evidence": facts}
     if model is not None:
         try:
-            note = model(facts)
-            if not isinstance(note, str) or not note.strip() or len(note) > 4000:
-                raise ValueError("Invalid model response")
-            result.update(source="model-assisted", advisory=note.strip())
+            note = model(copy.deepcopy(facts))
+            if isinstance(note, ModelResult):
+                analysis = validate_plan(note.plan, facts)
+                metadata = asdict(note)
+                del metadata["plan"]
+                result.update(source="model-assisted", advisory="Validated evidence references. Hypotheses are not confirmed root causes.",
+                              structured_analysis=analysis, model_metadata=metadata)
+            else:
+                # Legacy unstructured callbacks remain supported, but are not validated plans.
+                if not isinstance(note, str) or not note.strip() or len(note) > 4000:
+                    raise ValueError("Invalid model response")
+                result.update(source="model-assisted", advisory=note.strip())
         except Exception:
             # Never let a model/network failure invalidate or override the evidence.
             result["model_error"] = "Model unavailable or invalid response; using deterministic notes."
@@ -57,7 +69,13 @@ def review_notes(report, model=None):
 
 
 def configured_model():
-    """Optional OpenAI-compatible chat endpoint, including local model servers."""
+    """Explicit cloud opt-in; retain legacy chat-compatible adapters."""
+    provider = os.environ.get("TRADEGUARD_PROVIDER", "").strip().lower()
+    if provider == "openai":
+        return OpenAIReviewer(os.environ.get("OPENAI_API_KEY", ""),
+                              os.environ.get("TRADEGUARD_MODEL", DEFAULT_MODEL))
+    if provider and provider != "legacy":
+        raise ValueError("Unknown TRADEGUARD_PROVIDER")
     url = os.environ.get("TRADEGUARD_MODEL_URL")
     name = os.environ.get("TRADEGUARD_MODEL")
     if not url or not name:
