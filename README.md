@@ -2,6 +2,37 @@
 
 A small, independent release-validation prototype for simulated equity execution services. Inspired by the general engineering challenge of promoting changes from production-like testing to production, it does not contain proprietary systems or actual market connectivity.
 
+## Architecture
+
+```mermaid
+flowchart TD
+    A[Synthetic lifecycle or quote replay] --> B[Deterministic order events]
+    A2[Authorized historical quotes] --> B
+    B --> C[Baseline Java engine]
+    B --> D[Candidate Java engine]
+    C --> E[Python comparison and invariants]
+    D --> E
+    C --> J[Optional measured JVM benchmark]
+    D --> J
+    J --> E
+    E --> F[Release decision and evidence digest]
+    F --> G[SQLite audit record]
+    F --> H[Aggregate evidence allowlist]
+    H --> O[Optional OpenAI or local Ollama]
+    O --> V[Validate advisory references]
+    V --> G
+    H -. Deterministic notes on model failure .-> G
+    G --> I[Local review dashboard]
+    I --> K{Deterministic gates passed?}
+    K -->|No| L[Blocked]
+    K -->|Yes| M[Human review]
+    M --> N[Record approval or rejection]
+```
+
+The LLM is outside the release decision path. No component submits real
+orders or deploys code. Cloud and local AI receive only allow-listed aggregates;
+invalid responses cannot override deterministic gates.
+
 ## First milestone: deterministic replay gate
 
 The Python runner creates the same synthetic order-event stream for a baseline and a candidate Java 17 order engine. The gate compares event-by-event outcomes, order status, and cumulative fill quantities, checks invariants and a modeled latency threshold, then produces evidence in JSON.
@@ -147,8 +178,10 @@ python3 local_smoke.py
 python3 dashboard.py
 ```
 
-The local adapter uses the same aggregate evidence allowlist, JSON Schema and
-validator as the cloud adapter. Requests go to the fixed loopback endpoint
+The local adapter uses the same aggregate evidence allowlist and final
+validator as the cloud adapter, but a dynamic JSON Schema with one required
+choice per failed gate, one evidence reference per finding and one general
+review test. It normalizes these choices into the shared advisory format. Requests go to the fixed loopback endpoint
 `127.0.0.1:11434/api/chat`, without a key, proxy, tools or redirects.
 Context is capped at 4096 tokens, generation at 1024 tokens and idle retention
 at one minute. Model names are configurable for locally installed models;
@@ -158,6 +191,52 @@ intact. Use `ollama ps` immediately after a run to inspect resident model size,
 and `ollama stop qwen3:4b-instruct` to unload it. Actual memory and latency
 vary by model and hardware. The local smoke test must pass on a real model
 before claiming live local validation; automated tests use mock responses.
+
+### Repeatable cloud vs. local review benchmark
+
+Start Ollama, install the local model above, and configure your OpenAI API key
+in the shell. This is an explicit live test: the default of five repetitions
+makes 16 requests to each provider (one warm-up plus 15 measured calls).
+Cloud requests incur API charges.
+
+```sh
+python3 benchmark_review.py --live --repeats 5 --orders 10 --seed 42
+ollama ps
+```
+
+Both providers receive identical evidence for clean, duplicate-fill and slow
+candidates, with the call order alternated. Reports are generated once, outside
+the timing loop. The output at `data/llm-benchmark-report.json` records each
+attempt, its evidence digest, decision, validation result, advisory findings,
+timing and token counts. Summaries report median and nearest-rank p95 wall
+latency for validated calls only, plus the validation rate and token totals.
+Warm-ups are recorded separately; memory residency can be inspected using
+`ollama ps`. With five repetitions p95 is effectively the maximum of valid
+samples. Results are an exploratory comparison of these configured systems,
+not an accuracy benchmark or a controlled model-to-model performance claim:
+the response schemas, model sizes, network and hardware differ.
+Failed responses are counted and leave the release decision unchanged.
+
+
+### Observed benchmark results
+
+Apple M5, 16 GB unified memory.
+OpenAI GPT-6.1-terra vs. local Qwen3 4B via Ollama.
+Five measured repetitions per scenario per provider.
+
+| Scenario | Cloud median | Local median | Cloud p95 | Local p95 |
+|---|---:|---:|---:|---:|
+| Clean | 2033 ms | 335 ms | 2218 ms | 371 ms |
+| Duplicate fill | 4978 ms | 2637 ms | 5230 ms | 3096 ms |
+| Slow execution | 2503 ms | 1528 ms | 2913 ms | 1856 ms |
+
+Both providers validated 15/15 measured responses.
+The local model used 3.2 GB resident memory with 100% GPU offload.
+
+These results measure advisory inference latency and
+schema validation, not model accuracy. Different model
+sizes and response schemas limit direct comparison.
+Five repetitions provide an exploratory benchmark.
 
 ### Verification
 
@@ -173,10 +252,11 @@ review rejection, model HTTP integration and fallback.
 
 ### Scope
 
-This is a release-regression simulator, not a financial strategy backtest:
-there are no historical prices, P&L, venues or actual orders. Candidate versions
-are controlled fault modes of the same Java source rather than separate
-production binaries. Latency is modeled, not measured. The dashboard binds to
+This is a release-regression simulator, not a financial strategy backtest.
+Historical quote inputs are optional; there are no actual orders, live venue
+connections or P&L estimates. Default candidates are controlled fault modes;
+market replay also supports isolated builds from separate trusted Java sources.
+Modeled event costs and optional measured JVM benchmarks are distinct. The dashboard binds to
 loopback and has no authentication or production deployment integration. The
 hash detects accidental evidence changes; it is not a cryptographic signature
 or tamper-proof audit ledger. Reviewer names are self-entered in this local demo.
